@@ -41,7 +41,7 @@ jobs:
     
     - name: Copy frontend build to backend
       run: |
-        rm -rf ./eid-oidc-provider/src/main/resources/static/*
+        mkdir -p ./eid-oidc-provider/src/main/resources/static
         cp -r ./eid-auth-ui/build/* ./eid-oidc-provider/src/main/resources/static/
     
     - name: Set up JDK 21
