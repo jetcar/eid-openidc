@@ -5,6 +5,7 @@ on:
     branches: [ master, main ]
     paths:
       - 'oidc-test/**'
+      - 'oidc-test'
       - '.github/workflows/build-oidc-test.yml'
   pull_request:
     branches: [ master, main ]
@@ -29,7 +30,7 @@ jobs:
     
     - name: Build with Maven
       working-directory: ./oidc-test
-      run: mvn clean package -DskipTests
+      run: mvn -B verify
     
     - name: Log in to Docker Hub
       if: github.event_name != 'pull_request'

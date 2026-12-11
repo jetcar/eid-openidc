@@ -5,6 +5,9 @@ on:
     branches: [ master, main ]
     paths:
       - 'eid-oidc-provider/**'
+      - 'eid-oidc-provider'
+      - 'eid-auth-ui'
+      - 'eid-auth-ui/**'
       - '.github/workflows/build-eid-oidc-provider.yml'
   pull_request:
     branches: [ master, main ]
@@ -23,17 +26,18 @@ jobs:
     - name: Set up Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '18'
+        node-version: '24'
         cache: 'npm'
         cache-dependency-path: ./eid-auth-ui/package-lock.json
     
     - name: Build frontend
       working-directory: ./eid-auth-ui
       env:
-        CI: false
+        CI: true
       run: |
-        npm install
-        npm run build --skip-postbuild || npm run build
+        npm ci
+        npm test -- --watchAll=false --runInBand
+        npm run build --ignore-scripts
     
     - name: Copy frontend build to backend
       run: |
@@ -49,7 +53,7 @@ jobs:
     
     - name: Build with Maven
       working-directory: ./eid-oidc-provider
-      run: mvn clean package -DskipTests
+      run: mvn -B verify
     
     - name: Log in to Docker Hub
       if: github.event_name != 'pull_request'

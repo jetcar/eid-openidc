@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Java](https://img.shields.io/badge/Java-21-blue.svg)](https://openjdk.java.net/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2-green.svg)](https://spring.io/projects/spring-boot)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.0-green.svg)](https://spring.io/projects/spring-boot)
 [![Docker](https://img.shields.io/badge/Docker-Ready-blue.svg)](https://www.docker.com/)
 
 Open-source OpenID Connect authentication system for Estonian electronic identification (eID). Supports **Mobile-ID**, **Smart-ID**, and **ID-Card** authentication methods with OAuth2/OIDC standard compliance.
@@ -15,7 +15,7 @@ Open-source OpenID Connect authentication system for Estonian electronic identif
 - ✅ **Smart-ID Authentication** - App-based authentication with biometrics support
 - ✅ **ID-Card Authentication** - PKI-based authentication using Estonian ID-Card with Web eID
 - ✅ **OAuth2/OIDC Compliant** - Standard-compliant authorization server with JWT tokens
-- ✅ **Spring Boot 3** - Modern Java framework with Spring Security integration
+- ✅ **Spring Boot 4** - Modern Java framework with Spring Security integration
 - ✅ **Redis Session Storage** - Scalable session management
 - ✅ **Docker Ready** - Complete Docker Compose setup for easy deployment
 - ✅ **Mock Services** - Development-friendly mock APIs for testing without real eID services
@@ -25,17 +25,17 @@ Open-source OpenID Connect authentication system for Estonian electronic identif
 
 The system consists of multiple components linked as Git submodules:
 
-- **[eid-oidc-provider](https://github.com/jetcar/eid-oidc-provider)** - OIDC Provider (Spring Boot 3.2.5, Java 21)
+- **[eid-oidc-provider](https://github.com/jetcar/eid-oidc-provider)** - OIDC Provider (Spring Boot 4.0.10, Java 21)
   - Implements OAuth2/OIDC authorization server
   - Supports ID-Card, Mobile-ID, and Smart-ID authentication
   - Issues JWT tokens and manages user sessions
 
-- **[oidc-test](https://github.com/jetcar/oidc-test)** - Test client application (Spring Boot 3.2.5, Java 17)
+- **[oidc-test](https://github.com/jetcar/oidc-test)** - Test client application (Spring Boot 4.0.10, Java 21)
   - Demo OAuth2 client using Spring Security
   - Demonstrates full OIDC authentication flow
   - Thymeleaf-based UI
 
-- **[eid-mock](https://github.com/jetcar/eid-mock)** - Mock eID API server (Spring Boot 3.2.5, Java 17)
+- **[eid-mock](https://github.com/jetcar/eid-mock)** - Mock eID API server (Spring Boot 4.0.10, Java 21)
   - Mock implementation of Smart-ID and Mobile-ID APIs
   - Used for development and testing without real eID services
   - Auto-completes authentication sessions with random delays
@@ -50,10 +50,10 @@ The system consists of multiple components linked as Git submodules:
 ### Prerequisites
 
 - Docker and Docker Compose
-- Java 21 (for eid-oidc-provider)
-- Java 17 (for oidc-test and eid-mock)
+- Java 21 (for all Java components)
 - Maven 3.9+
-- Node.js 18+ (for eid-auth-ui development)
+- Node.js 24 LTS (for eid-auth-ui development and CI)
+- Redis 8.8.6 in Docker Compose (authorization-code redemption uses atomic GETDEL)
 
 ### Clone with Submodules
 
@@ -71,7 +71,7 @@ git submodule update --init --recursive
 ### Quick Start with Docker
 
 ```bash
-docker-compose up --build
+docker compose up --build
 ```
 
 This starts all services:
@@ -86,7 +86,9 @@ This starts all services:
 #### Build All Projects
 
 ```bash
-mvn clean install
+mvn -f eid-mock/pom.xml verify
+mvn -f eid-oidc-provider/pom.xml verify
+mvn -f oidc-test/pom.xml verify
 ```
 
 #### Build Individual Projects
@@ -106,10 +108,38 @@ mvn clean install
 
 ```bash
 cd eid-auth-ui
-npm install
-npm run build
+npm ci
+npm test -- --watchAll=false --runInBand
+npm run build --ignore-scripts
 node copy-build-to-backend.js
 ```
+
+`--ignore-scripts` builds the UI without the automatic `postbuild` copy. The final
+copy command explicitly replaces the backend's generated static assets. Run it
+only when preparing an integrated build, then rebuild the provider JAR.
+
+### Authorization-code compatibility
+
+The token endpoint requires `grant_type=authorization_code`, `code`, the exact
+original `redirect_uri`, and HTTP Basic client authentication (the advertised
+`client_secret_basic` method). PKCE-protected requests must also send the matching
+`code_verifier`. Codes are bound to their client and redirect URI and redeemed once.
+Authentication sessions also bind the original client, callback, nonce, state and
+requested scope. Send those same OIDC parameters on start/challenge and completion
+requests (the bundled UI does this). A successful session can issue a code only once.
+Codes and sessions created by earlier versions cannot be used after this update;
+restart the login flow. Existing Redis data is not migrated or cleared.
+
+The supplied certificates, mock services, disabled OCSP checks and debug settings
+are development configuration. The included checks do not certify a production
+deployment or real ID-card/Mobile-ID/Smart-ID authentication.
+
+Dependency baseline: [Spring Boot 4.0 managed versions](https://docs.spring.io/spring-boot/4.0/appendix/dependency-versions/coordinates.html).
+The frontend retains React Scripts 5; its remaining dependency audit findings
+require a separate build-tool migration. `typescript` is pinned to 4.9.5 to satisfy
+React Scripts' peer range; `yaml` 2 satisfies the PostCSS configuration loader's
+peer dependency. The `websocket-driver` override applies upstream
+[0.8.3 security fixes](https://github.com/faye/websocket-driver-node/blob/main/CHANGELOG.md).
 
 ## Architecture Details
 

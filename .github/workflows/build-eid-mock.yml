@@ -5,6 +5,7 @@ on:
     branches: [ master, main ]
     paths:
       - 'eid-mock/**'
+      - 'eid-mock'
       - '.github/workflows/build-eid-mock.yml'
   pull_request:
     branches: [ master, main ]
@@ -29,7 +30,7 @@ jobs:
     
     - name: Build with Maven
       working-directory: ./eid-mock
-      run: mvn clean package -DskipTests
+      run: mvn -B verify
     
     - name: Log in to Docker Hub
       if: github.event_name != 'pull_request'

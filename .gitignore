@@ -2,3 +2,4 @@
 .vscode
 haproxy-certs
 /.github/copilot-instructions.md
+/.maintenance-checks/

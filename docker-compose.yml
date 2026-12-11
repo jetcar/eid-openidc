@@ -1,4 +1,3 @@
-version: '3.8'
 services:
   haproxy:
     image: haproxy:latest
@@ -31,6 +30,7 @@ services:
       - OIDC_ISSUER=https://eid-oidc-provider
       - LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_BOOT_AUTOCONFIGURE=DEBUG
       - SMARTID_HOST_URL=https://eid-mock:8083
+      - MID_HOST_URL=https://eid-mock:8083/mid-api
       - MID_TRUST_STORE_PATH=/app/config/smartid_mock_docker.p12
       - MID_TRUST_STORE_PASSWORD=changeit
       - MID_API_TRUST_STORE_PATH=/app/config/smartid_mock_docker.p12
@@ -92,7 +92,7 @@ services:
         condition: service_healthy
 
   redis:
-    image: redis:latest
+    image: redis:8.8.6
     container_name: redis
     ports:
       - "6379:6379"
