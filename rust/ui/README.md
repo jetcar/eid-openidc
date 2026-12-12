@@ -1,0 +1,3 @@
+`web-eid.js` is the IIFE distribution of `@web-eid/web-eid-library` 2.2.0 copied from the original UI's installed dependency. `web-eid-bridge.js` only exposes its `authenticate` call; all request, session, polling, form, and navigation logic lives in Rust.
+
+Install the `wasm32-unknown-unknown` Rust target and Trunk 0.22.2. In this directory, set `CARGO_PROFILE_RELEASE_STRIP=none` and run `trunk build index.html --release --public-url /eid-oidc-provider/`. The release profile override preserves WASM feature metadata for wasm-opt. Trunk pins wasm-bindgen-cli 0.2.130 to match the current workspace lockfile. Serve `rust/dist/` at `/eid-oidc-provider/` so relative API requests reach the existing backend routes.

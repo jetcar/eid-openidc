@@ -1,0 +1,90 @@
+services:
+  haproxy:
+    image: haproxy:3.2.26-trixie
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./rust/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ./haproxy-certs:/etc/haproxy/certs:ro
+    depends_on:
+      - eid-oidc-provider
+      - oidc-test
+
+  eid-oidc-provider:
+    build:
+      context: ./rust
+      dockerfile: Dockerfile
+      target: provider
+    volumes:
+      - ./eid-oidc-provider/config:/app/config:ro
+    environment:
+      SSL_ENABLED: "false"
+      REDIS_HOST: redis
+      OIDC_ISSUER: ${OIDC_ISSUER:-https://localhost/eid-oidc-provider}
+      OIDC_CLIENTS_CONFIG: /app/config/oidc-clients.json
+      SSL_KEYSTORE_PATH: /app/config/keystore.p12
+      KEY_STORE_PASSWORD: ${KEY_STORE_PASSWORD:-changeit}
+      MID_HOST_URL: http://eid-mock:8083/mid-api
+      SMARTID_HOST_URL: http://eid-mock:8083
+      MID_TRUST_STORE_PATH: /app/config/smartid_mock.p12
+      MID_TRUST_STORE_PASSWORD: ${EID_TRUST_PASSWORD:-changeit}
+      SMARTID_TRUST_STORE_PATH: /app/config/smartid_mock.p12
+      SMARTID_TRUST_STORE_PASSWORD: ${EID_TRUST_PASSWORD:-changeit}
+      WEBEID_CA_KEYSTORE_PATH: /app/config/smartid_mock.p12
+      WEBEID_CA_KEYSTORE_PASSWORD: ${EID_TRUST_PASSWORD:-changeit}
+      WEBEID_OCSP_ENABLED: "false"
+    depends_on:
+      redis:
+        condition: service_healthy
+      eid-mock:
+        condition: service_started
+
+  eid-mock:
+    build:
+      context: ./rust
+      dockerfile: Dockerfile
+      target: mock
+    ports:
+      - "127.0.0.1:${MOCK_PORT:-8083}:8083"
+    volumes:
+      - ./eid-mock/config:/app/config:ro
+    environment:
+      SSL_ENABLED: "false"
+      REDIS_HOST: redis
+      CA_KEYSTORE_PATH: /app/config/smartid_mock.p12
+      CA_KEYSTORE_PASSWORD: ${EID_TRUST_PASSWORD:-changeit}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  oidc-test:
+    build:
+      context: ./rust
+      dockerfile: Dockerfile
+      target: client
+    environment:
+      SSL_ENABLED: "false"
+      OAUTH2_CLIENT_ID: ${OAUTH2_CLIENT_ID:-demo-client-id}
+      OAUTH2_CLIENT_SECRET: ${OAUTH2_CLIENT_SECRET:-demo-client-secret}
+      OIDC_PUBLIC_BASE_URL: ${OIDC_PUBLIC_BASE_URL:-https://localhost/oidc-test}
+      OIDC_ISSUER: ${OIDC_ISSUER:-https://localhost/eid-oidc-provider}
+      OIDC_AUTHORIZATION_URI: ${OIDC_AUTHORIZATION_URI:-https://localhost/eid-oidc-provider/authorize}
+      OIDC_TOKEN_URI: http://eid-oidc-provider:8443/token
+      OIDC_USERINFO_URI: http://eid-oidc-provider:8443/userinfo
+      OIDC_JWKS_URI: http://eid-oidc-provider:8443/.well-known/jwks.json
+    depends_on:
+      - eid-oidc-provider
+
+  redis:
+    image: redis:8.8.6
+    volumes:
+      - rust-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  rust-redis:

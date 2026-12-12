@@ -1,0 +1,7 @@
+target
+dist
+ui/dist
+test-results
+mutants.out*
+**/node_modules
+**/*.log

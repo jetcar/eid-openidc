@@ -1,0 +1,4 @@
+{
+  "private": true,
+  "description": "Static Rust UI assets; web-eid.js is the upstream Web eID IIFE distribution"
+}
