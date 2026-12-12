@@ -36,8 +36,15 @@ jobs:
         CI: true
       run: |
         npm ci
-        npm test -- --watchAll=false --runInBand
+        npm run test:coverage
         npm run build --ignore-scripts
+
+    - name: Mutation test frontend
+      working-directory: ./eid-auth-ui
+      timeout-minutes: 15
+      env:
+        CI: true
+      run: npm run test:mutation
     
     - name: Copy frontend build to backend
       run: |
