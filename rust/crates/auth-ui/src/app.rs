@@ -1,6 +1,6 @@
 use crate::{
-    AuthReply, Generation, append_query, country_from_dial, dial_from_country, request_url,
-    return_uri, safe_redirect, valid_personal_code, valid_phone,
+    AuthReply, Generation, append_query, country_from_dial, dial_from_country, return_uri,
+    safe_redirect, valid_personal_code, valid_phone,
 };
 use gloo_net::http::Request;
 use gloo_timers::future::TimeoutFuture;
@@ -227,10 +227,8 @@ async fn poll(
             set_error(&model, "Authentication timed out. Please try again.".into());
             return;
         }
-        let url_query = form_urlencoded::Serializer::new(String::new())
-            .append_pair("sessionId", &session)
-            .finish();
-        let result = get(&request_url(path, &url_query, &query), "").await;
+        let body = serde_json::json!({ "sessionId": session }).to_string();
+        let result = post(path, &query, Some(&body)).await;
         if !current(&generation, id) {
             return;
         }
@@ -293,24 +291,26 @@ async fn start_phone(
         personal,
         phone,
     } = submission;
-    let params = if method == Method::Mobile {
-        form_urlencoded::Serializer::new(String::new())
-            .append_pair("personalCode", &personal)
-            .append_pair("phoneNumber", &phone)
-            .append_pair("countryCode", dial_from_country(&country))
-            .finish()
+    let body = if method == Method::Mobile {
+        serde_json::json!({
+            "personalCode": personal,
+            "phoneNumber": phone,
+            "countryCode": dial_from_country(&country),
+        })
+        .to_string()
     } else {
-        form_urlencoded::Serializer::new(String::new())
-            .append_pair("country", &country)
-            .append_pair("personalCode", &personal)
-            .finish()
+        serde_json::json!({
+            "country": country,
+            "personalCode": personal,
+        })
+        .to_string()
     };
     let path = if method == Method::Mobile {
         "mobileid/start"
     } else {
         "smartid/start"
     };
-    let result = post(&request_url(path, &params, &query), "", None).await;
+    let result = post(path, &query, Some(&body)).await;
     if !current(&generation, id) {
         return;
     }
@@ -399,21 +399,13 @@ async fn start_card(
         set_error(&model, "Invalid Web eID token".into());
         return;
     };
-    let body = format!("{{\"authToken\":{token_json}}}");
-    let session_query = challenge
-        .session_id
-        .map(|session| {
-            form_urlencoded::Serializer::new(String::new())
-                .append_pair("sessionId", &session)
-                .finish()
-        })
-        .unwrap_or_default();
-    let result = post(
-        &request_url("idlogin/login", &session_query, &query),
-        "",
-        Some(&body),
-    )
-    .await;
+    let Some(session_id) = challenge.session_id else {
+        set_error(&model, "Invalid challenge response".into());
+        return;
+    };
+    let session_json = serde_json::to_string(&session_id).unwrap_or_else(|_| "\"\"".to_owned());
+    let body = format!("{{\"sessionId\":{session_json},\"authToken\":{token_json}}}");
+    let result = post("idlogin/login", &query, Some(&body)).await;
     if !current(&generation, id) {
         return;
     }

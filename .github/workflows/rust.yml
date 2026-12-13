@@ -30,8 +30,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked -p eid-auth-ui --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked --workspace -- --include-ignored
 
   images:

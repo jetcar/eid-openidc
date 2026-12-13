@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM rust:1.98.1-slim-trixie AS toolchain
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev ca-certificates curl
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 
 FROM toolchain AS ui-build
@@ -8,7 +9,8 @@ RUN rustup target add wasm32-unknown-unknown
 RUN --mount=type=cache,target=/usr/local/cargo/registry cargo install wasm-bindgen-cli --version 0.2.130 --locked
 RUN curl -fLsS https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz -o /tmp/trunk.tar.gz \
     && echo '26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f  /tmp/trunk.tar.gz' | sha256sum -c - \
-    && tar -xzf /tmp/trunk.tar.gz -C /usr/local/bin
+    && tar -xzf /tmp/trunk.tar.gz -C /usr/local/bin \
+    && rm -f /tmp/trunk.tar.gz
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY ui ./ui
@@ -26,6 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 eid && useradd --uid 10001 --gid eid --no-create-home eid
 WORKDIR /app
 ENV SSL_ENABLED=false

@@ -34,7 +34,7 @@ fn random_id() -> Result<String> {
 }
 #[derive(Clone)]
 struct App {
-    db: redis::Client,
+    db: redis::aio::ConnectionManager,
     ca: Arc<Authority>,
 }
 #[derive(Debug)]
@@ -116,18 +116,18 @@ impl Configuration {
 }
 impl App {
     async fn get<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let mut con = self.db.get_multiplexed_async_connection().await?;
+        let mut con = self.db.clone();
         let val: Option<String> = con.get(key).await?;
         val.map(|s| serde_json::from_str(&s).map_err(Into::into))
             .transpose()
     }
     async fn set<T: Serialize>(&self, key: &str, value: &T, ttl: u64) -> Result<()> {
-        let mut con = self.db.get_multiplexed_async_connection().await?;
+        let mut con = self.db.clone();
         let _: () = con.set_ex(key, serde_json::to_string(value)?, ttl).await?;
         Ok(())
     }
     async fn config_keys(&self) -> Result<Vec<String>> {
-        let mut con = self.db.get_multiplexed_async_connection().await?;
+        let mut con = self.db.clone();
         let mut cursor = 0u64;
         let mut keys = vec![];
         loop {
@@ -160,6 +160,7 @@ struct AuthRequest {
     hash: String,
     hash_type: Option<String>,
     national_identity_number: Option<String>,
+    phone_number: Option<String>,
 }
 async fn start(
     app: App,
@@ -258,9 +259,17 @@ async fn start(
     .await?;
     Ok(Json(json!({"sessionID":id})))
 }
+fn country_from_phone(phone: Option<&str>) -> &'static str {
+    match phone.unwrap_or_default().trim() {
+        p if p.starts_with("+371") => "LV",
+        p if p.starts_with("+370") => "LT",
+        _ => "EE",
+    }
+}
 async fn start_mid(State(app): State<App>, Json(req): Json<AuthRequest>) -> Api<Json<Value>> {
     let code = req.national_identity_number.clone().ok_or_else(bad)?;
-    start(app, code, "EE".into(), req, true).await
+    let country = country_from_phone(req.phone_number.as_deref());
+    start(app, code, country.into(), req, true).await
 }
 async fn start_sid(
     State(app): State<App>,
@@ -385,11 +394,7 @@ async fn delete_config(State(app): State<App>, Path(code): Path<String>) -> Api<
     if !valid_code(&code) {
         return Err(bad());
     }
-    let mut con = app
-        .db
-        .get_multiplexed_async_connection()
-        .await
-        .map_err(anyhow::Error::from)?;
+    let mut con = app.db.clone();
     let _: usize = con
         .del(format!("rust:mock:config:{code}"))
         .await
@@ -399,11 +404,7 @@ async fn delete_config(State(app): State<App>, Path(code): Path<String>) -> Api<
 async fn clear_configs(State(app): State<App>) -> Api<StatusCode> {
     let keys = app.config_keys().await?;
     if !keys.is_empty() {
-        let mut con = app
-            .db
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(anyhow::Error::from)?;
+        let mut con = app.db.clone();
         let _: usize = con.del(keys).await.map_err(anyhow::Error::from)?;
     }
     Ok(StatusCode::NO_CONTENT)
@@ -422,11 +423,7 @@ async fn certificate_choice(
     Ok(StatusCode::OK)
 }
 async fn health(State(app): State<App>) -> Api<Json<Value>> {
-    let mut con = app
-        .db
-        .get_multiplexed_async_connection()
-        .await
-        .map_err(anyhow::Error::from)?;
+    let mut con = app.db.clone();
     let _: String = redis::cmd("PING")
         .query_async(&mut con)
         .await
@@ -477,7 +474,7 @@ async fn main() -> Result<()> {
         )
     }
     let app = App {
-        db: redis_client()?,
+        db: redis::aio::ConnectionManager::new(redis_client()?).await?,
         ca: Arc::new(Authority::from_env()?),
     };
     let port = std::env::var("SERVER_PORT").unwrap_or("8083".into());
@@ -588,8 +585,11 @@ mod integration {
     #[tokio::test]
     #[ignore = "requires REDIS_TEST_URL pointing at disposable Redis"]
     async fn mock_protocol_round_trip_and_ttl() {
-        let db =
-            redis::Client::open(std::env::var("REDIS_TEST_URL").expect("REDIS_TEST_URL")).unwrap();
+        let db = redis::aio::ConnectionManager::new(
+            redis::Client::open(std::env::var("REDIS_TEST_URL").expect("REDIS_TEST_URL")).unwrap(),
+        )
+        .await
+        .unwrap();
         let authority = test_authority();
         let ca_cert = authority.cert.clone();
         let app = router(App {
@@ -645,7 +645,7 @@ mod integration {
                     )
                     .unwrap()
             );
-            let mut con = db.get_multiplexed_async_connection().await.unwrap();
+            let mut con = db.clone();
             let ttl: i64 = con.ttl(format!("rust:mock:session:{id}")).await.unwrap();
             assert!((1..=300).contains(&ttl));
             let cross = if mid {

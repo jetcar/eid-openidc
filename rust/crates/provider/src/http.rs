@@ -6,7 +6,10 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use serde_json::{Value, json};
 use std::{
     sync::Arc,
@@ -33,7 +36,8 @@ impl IntoResponse for Error {
     }
 }
 impl From<anyhow::Error> for Error {
-    fn from(_: anyhow::Error) -> Self {
+    fn from(err: anyhow::Error) -> Self {
+        eprintln!("provider internal error: {err:#}");
         Self(StatusCode::INTERNAL_SERVER_ERROR, "server_error")
     }
 }
@@ -115,9 +119,9 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/.well-known/jwks.json", get(jwks))
         .route("/mobileid/start", post(mobile_start))
-        .route("/mobileid/check", get(mobile_check))
+        .route("/mobileid/check", post(mobile_check))
         .route("/smartid/start", post(smart_start))
-        .route("/smartid/check", get(smart_check))
+        .route("/smartid/check", post(smart_check))
         .route("/idlogin/challenge", get(challenge))
         .route("/idlogin/login", post(id_login))
         .route("/actuator/health", get(health))
@@ -177,10 +181,59 @@ async fn index(AppState(s): AppState<Arc<State>>, RawQuery(raw): RawQuery) -> Re
             (header::CACHE_CONTROL, "no-store"),
             (header::REFERRER_POLICY, "no-referrer"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+            ),
         ],
         html,
     )
         .into_response())
+}
+fn has_scope(scope: &str, expected: &str) -> bool {
+    scope.split_whitespace().any(|s| s == expected)
+}
+fn token_key(token: &str) -> String {
+    URL_SAFE_NO_PAD.encode(openssl::sha::sha256(token.as_bytes()))
+}
+fn scoped_userinfo(user: &Value, scope: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    if !user["sub"].is_null() {
+        out.insert("sub".into(), user["sub"].clone());
+    }
+    if has_scope(scope, "profile") {
+        for key in [
+            "givenname",
+            "given_name",
+            "surname",
+            "family_name",
+            "country",
+            "date_of_birth",
+        ] {
+            if !user[key].is_null() {
+                out.insert(key.into(), user[key].clone());
+            }
+        }
+    }
+    if has_scope(scope, "phone") && !user["phone_number"].is_null() {
+        out.insert("phone_number".into(), user["phone_number"].clone());
+    }
+    Value::Object(out)
+}
+fn json_str<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
+    body.get(key)
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "invalid_request".into())
+}
+fn dial_prefix(country: &str) -> &'static str {
+    match country {
+        "EE" => "+372",
+        "LV" => "+371",
+        "LT" => "+370",
+        _ => "",
+    }
 }
 fn signature_family(method: &str, algorithm: &str) -> Option<openssl::pkey::Id> {
     // MID uses capitalized wire names; lowercase forms preserve the existing mock contract.
@@ -227,46 +280,46 @@ async fn token(
     access["jti"] = json!(random_token()?);
     let access = s.keys.sign(&access)?;
     let mut id = common;
-    for (dst, src) in [
-        ("name", "givenname"),
-        ("given_name", "givenname"),
-        ("surname", "surname"),
-        ("family_name", "surname"),
-        ("country", "country"),
-        ("phone_number", "phone_number"),
-    ] {
-        if !grant.user[src].is_null() {
-            id[dst] = grant.user[src].clone();
+    if has_scope(&grant.context.scope, "profile") {
+        for (dst, src) in [
+            ("name", "givenname"),
+            ("given_name", "givenname"),
+            ("surname", "surname"),
+            ("family_name", "surname"),
+            ("country", "country"),
+        ] {
+            if !grant.user[src].is_null() {
+                id[dst] = grant.user[src].clone();
+            }
         }
+    }
+    if has_scope(&grant.context.scope, "phone") && !grant.user["phone_number"].is_null() {
+        id["phone_number"] = grant.user["phone_number"].clone();
     }
     if let Some(n) = grant.context.nonce {
         id["nonce"] = json!(n);
     }
     let id = s.keys.sign(&id)?;
-    s.store.put("token", &access, &grant.user, 3600).await?;
+    let userinfo_claims = scoped_userinfo(&grant.user, &grant.context.scope);
+    s.store
+        .put("token", &token_key(&access), &userinfo_claims, 3600)
+        .await?;
     Ok(no_store(
         json!({"access_token":access,"id_token":id,"token_type":"Bearer","expires_in":3600,"scope":grant.context.scope}),
     ))
 }
-async fn userinfo(
-    AppState(s): AppState<Arc<State>>,
-    headers: HeaderMap,
-    RawQuery(raw): RawQuery,
-) -> Result<Response> {
-    let p = parameters(raw)?;
-    let bearer = headers
+async fn userinfo(AppState(s): AppState<Arc<State>>, headers: HeaderMap) -> Result<Response> {
+    let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
-        .map(|(_, token)| token);
-    let token = bearer
-        .or_else(|| p.get("access_token").map(String::as_str))
+        .map(|(_, token)| token)
         .filter(|t| !t.is_empty())
         .ok_or(Error(StatusCode::UNAUTHORIZED, "invalid_token"))?;
     let user: Value = s
         .store
-        .get("token", token)
+        .get("token", &token_key(token))
         .await?
         .ok_or(Error(StatusCode::UNAUTHORIZED, "invalid_token"))?;
     Ok(no_store(user))
@@ -316,26 +369,28 @@ fn verification_code(method: &str, hash: &[u8]) -> String {
 async fn mobile_start(
     AppState(s): AppState<Arc<State>>,
     RawQuery(raw): RawQuery,
+    Json(body): Json<Value>,
 ) -> Result<Response> {
-    start(s, parameters(raw)?, "mobile").await
+    start(s, parameters(raw)?, body, "mobile").await
 }
 async fn smart_start(
     AppState(s): AppState<Arc<State>>,
     RawQuery(raw): RawQuery,
+    Json(body): Json<Value>,
 ) -> Result<Response> {
-    start(s, parameters(raw)?, "smart").await
+    start(s, parameters(raw)?, body, "smart").await
 }
-async fn start(s: Arc<State>, p: Params, method: &str) -> Result<Response> {
+async fn start(s: Arc<State>, p: Params, payload: Value, method: &str) -> Result<Response> {
     let context = Context::validate(&p, &s.clients)?;
     let pkce = Pkce::parse(&p)?;
-    let personal = required(&p, "personalCode")?;
+    let personal = json_str(&payload, "personalCode")?;
     if !(6..=20).contains(&personal.len())
         || !personal.bytes().all(|b| b.is_ascii_digit() || b == b'-')
     {
         return Err("invalid_personal_code".into());
     }
-    let country = country(required(
-        &p,
+    let country = country(json_str(
+        &payload,
         if method == "mobile" {
             "countryCode"
         } else {
@@ -349,19 +404,18 @@ async fn start(s: Arc<State>, p: Params, method: &str) -> Result<Response> {
     let encoded = STANDARD.encode(&hash);
     let up = if method == "mobile" { &s.mid } else { &s.smart };
     let phone = if method == "mobile" {
-        let input = required(&p, "phoneNumber")?.trim();
+        let input = json_str(&payload, "phoneNumber")?.trim();
         if input.len() > 20 || !input.bytes().all(|b| b.is_ascii_digit() || b == b'+') {
             return Err("invalid_phone".into());
         }
         let national = ["+372", "+371", "+370"]
             .iter()
             .find_map(|prefix| input.strip_prefix(prefix))
-            .unwrap_or(input)
-            .trim_start_matches('+');
-        if national.is_empty() {
+            .unwrap_or_else(|| input.strip_prefix('+').unwrap_or(input));
+        if national.is_empty() || !national.bytes().all(|b| b.is_ascii_digit()) {
             return Err("invalid_phone".into());
         }
-        Some(format!("{}{national}", required(&p, "countryCode")?))
+        Some(format!("{}{national}", dial_prefix(country)))
     } else {
         None
     };
@@ -400,17 +454,19 @@ async fn start(s: Arc<State>, p: Params, method: &str) -> Result<Response> {
 async fn mobile_check(
     AppState(s): AppState<Arc<State>>,
     RawQuery(raw): RawQuery,
+    Json(body): Json<Value>,
 ) -> Result<Response> {
-    check(s, parameters(raw)?, "mobile").await
+    check(s, parameters(raw)?, body, "mobile").await
 }
 async fn smart_check(
     AppState(s): AppState<Arc<State>>,
     RawQuery(raw): RawQuery,
+    Json(body): Json<Value>,
 ) -> Result<Response> {
-    check(s, parameters(raw)?, "smart").await
+    check(s, parameters(raw)?, body, "smart").await
 }
-async fn check(s: Arc<State>, p: Params, method: &str) -> Result<Response> {
-    let id = required(&p, "sessionId")?;
+async fn check(s: Arc<State>, p: Params, payload: Value, method: &str) -> Result<Response> {
+    let id = json_str(&payload, "sessionId")?;
     let session: Session = s
         .store
         .get("session", id)
@@ -448,10 +504,12 @@ async fn check(s: Arc<State>, p: Params, method: &str) -> Result<Response> {
         response["result"]["endResult"] == "OK"
     };
     if response["state"] != "COMPLETE" || !success {
+        let _ = s.store.consume::<Session>("session", id).await;
         return Err("authentication_failed".into());
     }
     let level = response["cert"]["certificateLevel"].as_str().unwrap_or("");
     if method == "smart" && !(level == up.level || up.level == "ADVANCED" && level == "QUALIFIED") {
+        let _ = s.store.consume::<Session>("session", id).await;
         return Err("invalid_certificate_level".into());
     }
     let cert = if method == "mobile" {
@@ -497,14 +555,29 @@ async fn check(s: Arc<State>, p: Params, method: &str) -> Result<Response> {
         trust.validate_prehashed(&cert, &[], expected, &hash, &signature)
     })
     .await
-    .map_err(anyhow::Error::from)?
-    .map_err(|_| "identity_validation_failed")?;
+    .map_err(anyhow::Error::from)?;
+    let identity = match identity {
+        Ok(identity) => identity,
+        Err(_) => {
+            let _ = s.store.consume::<Session>("session", id).await;
+            return Err("identity_validation_failed".into());
+        }
+    };
     if session.personal_code.as_deref() != Some(identity.sub.as_str())
         || session.country.as_deref() != Some(identity.country.as_str())
     {
+        let _ = s.store.consume::<Session>("session", id).await;
         return Err("identity_mismatch".into());
     }
-    finish(s, id, &session, identity).await
+    let claimed: Session = s
+        .store
+        .consume("session", id)
+        .await?
+        .ok_or("session_already_completed")?;
+    if claimed != session {
+        return Err("invalid_authorization_context".into());
+    }
+    finish(s, id, claimed, identity).await
 }
 async fn challenge(AppState(s): AppState<Arc<State>>, RawQuery(raw): RawQuery) -> Result<Response> {
     let p = parameters(raw)?;
@@ -533,7 +606,7 @@ async fn id_login(
     Json(body): Json<Value>,
 ) -> Result<Response> {
     let p = parameters(raw)?;
-    let id = required(&p, "sessionId")?;
+    let id = json_str(&body, "sessionId")?;
     let session: Session = s
         .store
         .get("session", id)
@@ -546,8 +619,16 @@ async fn id_login(
     if !body["authToken"].is_object() {
         return Err("invalid_auth_token".into());
     }
+    let claimed: Session = s
+        .store
+        .consume("session", id)
+        .await?
+        .ok_or("session_already_completed")?;
+    if claimed != session {
+        return Err("invalid_authorization_context".into());
+    }
     let token = body["authToken"].to_string();
-    let nonce = session.hash.clone();
+    let nonce = claimed.hash.clone();
     let state = s.clone();
     let identity = tokio::task::spawn_blocking(move || {
         state
@@ -557,23 +638,15 @@ async fn id_login(
     .await
     .map_err(anyhow::Error::from)?
     .map_err(|_| "identity_validation_failed")?;
-    finish(s, id, &session, identity).await
+    finish(s, id, claimed, identity).await
 }
 async fn finish(
     s: Arc<State>,
     id: &str,
-    session: &Session,
+    claimed: Session,
     identity: eid_crypto::Identity,
 ) -> Result<Response> {
-    let claimed: Session = s
-        .store
-        .consume("session", id)
-        .await?
-        .ok_or("session_already_completed")?;
-    if &claimed != session {
-        return Err("invalid_authorization_context".into());
-    }
-    let user = json!({"sub":identity.sub,"givenname":identity.given_name,"given_name":identity.given_name,"surname":identity.surname,"family_name":identity.surname,"country":identity.country,"date_of_birth":identity.date_of_birth,"phone_number":session.phone,"cert":identity.cert});
+    let user = json!({"sub":identity.sub,"givenname":identity.given_name,"given_name":identity.given_name,"surname":identity.surname,"family_name":identity.surname,"country":identity.country,"date_of_birth":identity.date_of_birth,"phone_number":claimed.phone,"cert":identity.cert});
     let grant = Grant {
         context: claimed.context,
         pkce: claimed.pkce,

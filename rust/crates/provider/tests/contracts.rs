@@ -210,11 +210,19 @@ impl Fixture {
         signer.update(&bytes).unwrap();
         json!({"authToken":{"format":"web-eid:1.0","algorithm":"RS256","unverifiedCertificate":STANDARD.encode(self.cert.to_der().unwrap()),"signature":STANDARD.encode(signer.sign_to_vec().unwrap())}})
     }
+    fn web_token_with_session(&self, id: &str, nonce: &str) -> Value {
+        let mut payload = self.web_token(nonce);
+        payload["sessionId"] = json!(id);
+        payload
+    }
     async fn login(&self, id: &str, nonce: &str) -> (StatusCode, Value) {
-        let mut p = self.query();
-        p.insert("sessionId".into(), id.into());
-        self.request("POST", "/idlogin/login", p, Some(self.web_token(nonce)))
-            .await
+        self.request(
+            "POST",
+            "/idlogin/login",
+            self.query(),
+            Some(self.web_token_with_session(id, nonce)),
+        )
+        .await
     }
     async fn grant(&self) -> String {
         let (id, nonce) = self.challenge().await;
@@ -301,6 +309,18 @@ async fn signed_webeid_to_tokens_and_userinfo() {
         serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(user["givenname"], "TEST");
     assert_eq!(user["country"], "EE");
+    assert!(user.get("cert").is_none());
+    let query_req = Request::builder()
+        .uri(format!(
+            "/userinfo?access_token={}",
+            v["access_token"].as_str().unwrap()
+        ))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        f.app.clone().oneshot(query_req).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(
         f.exchange(&code, &f.context.redirect_uri, None).await.1["error"],
         "invalid_grant"
@@ -332,12 +352,16 @@ async fn session_cannot_be_rebound_replayed_or_signed_for_other_challenge() {
     let f = Fixture::new().await;
     let (id, nonce) = f.challenge().await;
     let mut p = f.query();
-    p.insert("sessionId".into(), id.clone());
     p.insert("state".into(), "tampered".into());
     assert_eq!(
-        f.request("POST", "/idlogin/login", p, Some(f.web_token(&nonce)))
-            .await
-            .1["error"],
+        f.request(
+            "POST",
+            "/idlogin/login",
+            p,
+            Some(f.web_token_with_session(&id, &nonce))
+        )
+        .await
+        .1["error"],
         "invalid_authorization_context"
     );
     let (_, other) = f.challenge().await;
@@ -345,12 +369,18 @@ async fn session_cannot_be_rebound_replayed_or_signed_for_other_challenge() {
         f.login(&id, &other).await.1["error"],
         "identity_validation_failed"
     );
-    let (a, b) = tokio::join!(f.login(&id, &nonce), f.login(&id, &nonce));
+    // Failed Web eID verification consumes the challenge so it cannot be replayed.
+    assert_ne!(f.login(&id, &nonce).await.0, StatusCode::OK);
+    let (fresh_id, fresh_nonce) = f.challenge().await;
+    let (a, b) = tokio::join!(
+        f.login(&fresh_id, &fresh_nonce),
+        f.login(&fresh_id, &fresh_nonce)
+    );
     assert_eq!(
         [a.0, b.0].iter().filter(|&&s| s == StatusCode::OK).count(),
         1
     );
-    assert_ne!(f.login(&id, &nonce).await.0, StatusCode::OK);
+    assert_ne!(f.login(&fresh_id, &fresh_nonce).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -401,15 +431,29 @@ async fn pkce_survives_authentication_and_bad_verifier_preserves_grant() {
 #[ignore = "requires isolated TEST_REDIS_URL"]
 async fn forged_upstream_success_never_issues_grant() {
     let f = Fixture::new().await;
-    let mut p = f.query();
-    p.insert("personalCode".into(), "60001019906".into());
-    p.insert("countryCode".into(), "+372".into());
-    p.insert("phoneNumber".into(), "55555555".into());
-    let (s, v) = f.request("POST", "/mobileid/start", p, None).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            "/mobileid/start",
+            f.query(),
+            Some(json!({
+                "personalCode": "60001019906",
+                "countryCode": "+372",
+                "phoneNumber": "55555555"
+            })),
+        )
+        .await;
     assert_eq!(s, StatusCode::OK);
-    let mut p = f.query();
-    p.insert("sessionId".into(), v["sessionId"].as_str().unwrap().into());
-    let (s, v) = f.request("GET", "/mobileid/check", p, None).await;
+    let (s, v) = f
+        .request(
+            "POST",
+            "/mobileid/check",
+            f.query(),
+            Some(json!({
+                "sessionId": v["sessionId"].as_str().unwrap()
+            })),
+        )
+        .await;
     assert_ne!(s, StatusCode::OK);
     assert!(v["redirectUrl"].is_null());
 }

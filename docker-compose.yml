@@ -17,7 +17,7 @@ services:
       dockerfile: Dockerfile
       target: provider
     volumes:
-      - ./eid-oidc-provider/config:/app/config:ro
+      - ./config/provider:/app/config:ro
     environment:
       SSL_ENABLED: "false"
       REDIS_HOST: redis
@@ -48,7 +48,7 @@ services:
     ports:
       - "127.0.0.1:${MOCK_PORT:-8083}:8083"
     volumes:
-      - ./eid-mock/config:/app/config:ro
+      - ./config/mock:/app/config:ro
     environment:
       SSL_ENABLED: "false"
       REDIS_HOST: redis

@@ -10,8 +10,8 @@ docker compose up --build
 ```
 
 Open **https://localhost/oidc-test/**. Existing development certificates must be in
-`haproxy-certs/combined.pem`, provider configuration in `eid-oidc-provider/config`,
-and mock signing authority in `eid-mock/config`. The default Compose credentials
+`haproxy-certs/combined.pem`, provider configuration in `config/provider`,
+and mock signing authority in `config/mock`. The default Compose credentials
 are development examples; registered client credentials must match the demo client.
 
 Configure a synthetic mock identity before signing in:
@@ -29,15 +29,8 @@ and a card trusted by the configured authority.
 - [Mock API and settings](rust/crates/eid-mock/README.md)
 - [Demo OIDC client](rust/crates/oidc-test/README.md)
 
-Java/React sources are preserved in the original submodules. Their previous
-configuration is saved as `docker-compose.java.yml`, with documentation in
-[README.java.md](README.java.md). Run it explicitly with
-`docker compose -f docker-compose.java.yml up --build` when needed. Do not start
-both stacks on the same host ports.
-
-Rust uses separate Redis keys and a separate volume. Existing sessions and tokens
-are not migrated; cutover requires a new login. Tests use synthetic identities,
-not real accounts or devices. The mock setup is for development.
+Tests use synthetic identities, not real accounts or devices. The mock setup is
+for development.
 
 ## Components
 

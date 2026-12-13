@@ -138,12 +138,21 @@ impl Sessions {
         self.pending.retain(|_, v| v.expires > t);
         self.users.retain(|_, v| v.expires > t);
     }
-    fn capacity(&mut self) -> Result<()> {
+    fn ensure_pending_slot(&mut self) {
         self.prune();
-        ensure!(
-            self.pending.len() + self.users.len() < 10000,
-            "session capacity exceeded"
-        );
+        if self.pending.len() >= 10000
+            && let Some(oldest) = self
+                .pending
+                .iter()
+                .min_by_key(|(_, v)| v.expires)
+                .map(|(k, _)| k.clone())
+        {
+            self.pending.remove(&oldest);
+        }
+    }
+    fn user_capacity(&mut self) -> Result<()> {
+        self.prune();
+        ensure!(self.users.len() < 10000, "session capacity exceeded");
         Ok(())
     }
     fn consume(&mut self, state: &str, browser: &str) -> Option<Pending> {
@@ -200,10 +209,10 @@ fn page(title: &str, body: &str) -> String {
 }
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
-        .get(header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(';'))
         .filter_map(|s| s.trim().split_once('='))
         .find(|(k, _)| *k == name)
         .map(|(_, v)| v.into())
@@ -281,7 +290,7 @@ async fn login(State(app): State<App>, headers: HeaderMap) -> Api<Response> {
         ("code_challenge_method", "S256"),
     ]);
     let mut store = app.sessions.lock().await;
-    store.capacity()?;
+    store.ensure_pending_slot();
     store.pending.insert(
         state,
         Pending {
@@ -398,7 +407,7 @@ async fn callback(
     let expires = claims["exp"].as_u64().unwrap_or(now()).min(now() + 3600);
     let csrf = random()?;
     let mut sessions = app.sessions.lock().await;
-    sessions.capacity()?;
+    sessions.user_capacity()?;
     if let Some(old) = cookie_value(&headers, "OIDC_SESSION") {
         sessions.users.remove(&old);
     }

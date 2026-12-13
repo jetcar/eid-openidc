@@ -581,6 +581,7 @@ fn verify_digest(
                 return Err(Error::Algorithm);
             }
             let ec = key.ec_key()?;
+            let width = ec.group().degree().div_ceil(8) as usize;
             if jwa {
                 let expected = match bits {
                     256 => Nid::X9_62_PRIME256V1,
@@ -591,17 +592,27 @@ fn verify_digest(
                 if ec.group().curve_name() != Some(expected) {
                     return Err(Error::Algorithm);
                 }
-            }
-            let width = ec.group().degree().div_ceil(8) as usize;
-            if signature.len() != width * 2 {
+                if signature.len() != width * 2 {
+                    return Err(Error::Signature);
+                }
+                encoded = EcdsaSig::from_private_components(
+                    BigNum::from_slice(&signature[..width])?,
+                    BigNum::from_slice(&signature[width..])?,
+                )?
+                .to_der()?;
+                &encoded
+            } else if EcdsaSig::from_der(signature).is_ok() {
+                signature
+            } else if signature.len() == width * 2 {
+                encoded = EcdsaSig::from_private_components(
+                    BigNum::from_slice(&signature[..width])?,
+                    BigNum::from_slice(&signature[width..])?,
+                )?
+                .to_der()?;
+                &encoded
+            } else {
                 return Err(Error::Signature);
             }
-            encoded = EcdsaSig::from_private_components(
-                BigNum::from_slice(&signature[..width])?,
-                BigNum::from_slice(&signature[width..])?,
-            )?
-            .to_der()?;
-            &encoded
         }
     };
     if !ctx
