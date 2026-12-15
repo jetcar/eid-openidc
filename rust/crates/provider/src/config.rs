@@ -33,25 +33,26 @@ pub fn bytes(path: &str) -> Result<Vec<u8>> {
 fn upstream(prefix: &str, default_url: &str) -> Result<Upstream> {
     let path = setting(
         &format!("{prefix}_TRUST_STORE_PATH"),
-        "../eid-oidc-provider/config/smartid_mock.p12",
+        "../config/provider/smartid_mock.p12",
     );
     let password = setting(&format!("{prefix}_TRUST_STORE_PASSWORD"), "changeit");
     let trust = Trust::from_pkcs12(&bytes(&path)?, &password, false)?;
     let api_path = setting(&format!("{prefix}_API_TRUST_STORE_PATH"), &path);
     let api_password = setting(&format!("{prefix}_API_TRUST_STORE_PASSWORD"), &password);
     let pkcs = openssl::pkcs12::Pkcs12::from_der(&bytes(&api_path)?)?.parse2(&api_password)?;
-    let mut http = reqwest::Client::builder()
-        .tls_built_in_root_certs(false)
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none());
+    let mut roots = Vec::new();
     if let Some(cert) = pkcs.cert {
-        http = http.add_root_certificate(reqwest::Certificate::from_der(&cert.to_der()?)?);
+        roots.push(reqwest::Certificate::from_der(&cert.to_der()?)?);
     }
     if let Some(certs) = pkcs.ca {
         for cert in certs {
-            http = http.add_root_certificate(reqwest::Certificate::from_der(&cert.to_der()?)?);
+            roots.push(reqwest::Certificate::from_der(&cert.to_der()?)?);
         }
     }
+    let http = reqwest::Client::builder()
+        .tls_certs_only(roots)
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none());
     Ok(Upstream {
         url: setting(&format!("{prefix}_HOST_URL"), default_url)
             .trim_end_matches('/')
@@ -88,7 +89,7 @@ impl State {
         let public_path = u.path().trim_end_matches('/').to_owned();
         let data: serde_json::Value = serde_json::from_slice(&bytes(&setting(
             "OIDC_CLIENTS_CONFIG",
-            "../eid-oidc-provider/config/oidc-clients.json",
+            "../config/provider/oidc-clients.json",
         ))?)?;
         let clients: Vec<Client> = serde_json::from_value(data["clients"].clone())?;
         anyhow::ensure!(!clients.is_empty(), "No OIDC clients configured");
@@ -119,14 +120,14 @@ impl State {
         let keys = Keys::from_pkcs12(
             &bytes(&setting(
                 "SSL_KEYSTORE_PATH",
-                "../eid-oidc-provider/config/keystore.p12",
+                "../config/provider/keystore.p12",
             ))?,
             &setting("KEY_STORE_PASSWORD", "changeit"),
         )?;
         let mut web_trust = Trust::from_pkcs12(
             &bytes(&setting(
                 "WEBEID_CA_KEYSTORE_PATH",
-                "../eid-oidc-provider/config/smartid_mock.p12",
+                "../config/provider/smartid_mock.p12",
             ))?,
             &setting("WEBEID_CA_KEYSTORE_PASSWORD", "changeit"),
             false,
